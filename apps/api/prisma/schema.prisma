@@ -1,0 +1,232 @@
+// GetSon data model — see CLAUDE.md §4 for the canonical specification.
+// Postgres. UUID PKs, snake_case tables/columns via @map, timestamps everywhere.
+// org_id columns exist from day one for future multi-tenancy (CLAUDE.md §9.3),
+// starting with a single default org.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Enums
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum UserStatus {
+  active
+  disabled
+  pending_verification
+
+  @@map("user_status")
+}
+
+enum PlatformStatus {
+  active
+  disabled
+
+  @@map("platform_status")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// organizations — multi-tenancy prepared, not enabled (CLAUDE.md §4)
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Organization {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  users              User[]
+  platforms          Platform[]
+  userPlatformRoles  UserPlatformRole[]
+
+  @@map("organizations")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// users
+// ─────────────────────────────────────────────────────────────────────────────
+
+model User {
+  id            String     @id @default(uuid()) @db.Uuid
+  orgId         String?    @map("org_id") @db.Uuid // nullable at first (CLAUDE.md §4)
+  email         String     @unique
+  passwordHash  String     @map("password_hash") // argon2id
+  status        UserStatus @default(pending_verification)
+  mfaEnabled    Boolean    @default(false) @map("mfa_enabled")
+  mfaSecret     String?    @map("mfa_secret") // encrypted at rest (CLAUDE.md §5.5)
+  emailVerified Boolean    @default(false) @map("email_verified")
+  lastLoginAt   DateTime?  @map("last_login_at") @db.Timestamptz(6)
+  createdAt     DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  org              Organization?      @relation(fields: [orgId], references: [id], onDelete: SetNull)
+  platformRoles    UserPlatformRole[] @relation("UserGrants")
+  grantsMade       UserPlatformRole[] @relation("GrantedBy")
+  refreshTokens    RefreshToken[]
+  auditEvents      AuditLog[]
+
+  @@index([orgId])
+  @@map("users")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// platforms — dynamic CRUD by internal admin (CLAUDE.md §4 / §5.3)
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Platform {
+  id               String         @id @default(uuid()) @db.Uuid
+  orgId            String?        @map("org_id") @db.Uuid // nullable if global platform
+  slug             String         @unique
+  name             String
+  description      String?
+  clientId         String         @unique @map("client_id")
+  clientSecretHash String         @map("client_secret_hash") // argon2; shown once at creation
+  redirectUris     String[]       @default([]) @map("redirect_uris")
+  status           PlatformStatus @default(active)
+  metadata         Json           @default("{}")
+  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  org               Organization?      @relation(fields: [orgId], references: [id], onDelete: SetNull)
+  roles             Role[]
+  permissions       Permission[]
+  userPlatformRoles UserPlatformRole[]
+
+  @@index([orgId])
+  @@map("platforms")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// roles — dynamic, hierarchical via parent_role_id (CLAUDE.md §4 / §7)
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Role {
+  id           String   @id @default(uuid()) @db.Uuid
+  platformId   String?  @map("platform_id") @db.Uuid // NULL = system/global role
+  parentRoleId String?  @map("parent_role_id") @db.Uuid // inheritance (no cycles — validated on write)
+  name         String
+  description  String?
+  isSystem     Boolean  @default(false) @map("is_system") // protects internal roles from deletion
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  platform   Platform? @relation(fields: [platformId], references: [id], onDelete: Cascade)
+  parent     Role?     @relation("RoleHierarchy", fields: [parentRoleId], references: [id], onDelete: SetNull)
+  children   Role[]    @relation("RoleHierarchy")
+
+  rolePermissions   RolePermission[]
+  userPlatformRoles UserPlatformRole[]
+
+  @@unique([platformId, name])
+  @@index([parentRoleId])
+  @@map("roles")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// permissions — dynamic CRUD (CLAUDE.md §4). resource:action, action may be '*'
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  platformId  String?  @map("platform_id") @db.Uuid // NULL = global/system permission
+  resource    String
+  action      String // e.g. "delete", "read", "*"
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  platform        Platform?        @relation(fields: [platformId], references: [id], onDelete: Cascade)
+  rolePermissions RolePermission[]
+
+  @@unique([platformId, resource, action])
+  @@map("permissions")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// role_permissions — N:N
+// ─────────────────────────────────────────────────────────────────────────────
+
+model RolePermission {
+  roleId       String @map("role_id") @db.Uuid
+  permissionId String @map("permission_id") @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// user_platform_roles — CENTRAL TABLE (CLAUDE.md §4)
+// ─────────────────────────────────────────────────────────────────────────────
+
+model UserPlatformRole {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  platformId String   @map("platform_id") @db.Uuid
+  roleId     String   @map("role_id") @db.Uuid
+  orgId      String?  @map("org_id") @db.Uuid // grant scope
+  grantedBy  String?  @map("granted_by") @db.Uuid // audit
+  grantedAt  DateTime @default(now()) @map("granted_at") @db.Timestamptz(6)
+
+  user     User          @relation("UserGrants", fields: [userId], references: [id], onDelete: Cascade)
+  platform Platform      @relation(fields: [platformId], references: [id], onDelete: Cascade)
+  role     Role          @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  org      Organization? @relation(fields: [orgId], references: [id], onDelete: SetNull)
+  granter  User?         @relation("GrantedBy", fields: [grantedBy], references: [id], onDelete: SetNull)
+
+  @@unique([userId, platformId, roleId])
+  @@index([platformId])
+  @@index([roleId])
+  @@map("user_platform_roles")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// refresh_tokens — stored as hashes, rotation + reuse detection (CLAUDE.md §4)
+// ─────────────────────────────────────────────────────────────────────────────
+
+model RefreshToken {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash") // never the token in clear
+  deviceInfo String?   @map("device_info")
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(6)
+  replacedBy String?   @map("replaced_by") @db.Uuid // reuse detection -> rotation
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// audit_log — sensitive events (CLAUDE.md §4 / §10)
+// ─────────────────────────────────────────────────────────────────────────────
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  action     String // e.g. "platform.created", "role.deleted", "login.failed"
+  targetType String?  @map("target_type")
+  targetId   String?  @map("target_id") @db.Uuid
+  metadata   Json     @default("{}")
+  ipAddress  String?  @map("ip_address") @db.Inet
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId])
+  @@index([action])
+  @@map("audit_log")
+}

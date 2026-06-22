@@ -1,0 +1,22 @@
+{
+  "name": "getson",
+  "version": "0.0.0",
+  "private": true,
+  "description": "GetSon — central authentication & authorization management server",
+  "engines": {
+    "node": ">=20.10.0",
+    "pnpm": ">=9"
+  },
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "build": "pnpm -r build",
+    "dev": "pnpm --filter @getson/api dev",
+    "dev:api": "pnpm --filter @getson/api dev",
+    "dev:admin": "pnpm --filter @getson/admin dev",
+    "typecheck": "pnpm -r typecheck",
+    "db:migrate": "pnpm --filter @getson/api db:migrate",
+    "db:seed": "pnpm --filter @getson/api db:seed",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down"
+  }
+}

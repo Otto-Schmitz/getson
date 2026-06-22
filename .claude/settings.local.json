@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pnpm --version)",
+      "Bash(npm --version)",
+      "Bash(docker --version)",
+      "Bash(pnpm install *)",
+      "Bash(pnpm --filter @getson/shared build)",
+      "Bash(docker compose *)",
+      "Bash(pnpm prisma:generate)",
+      "Bash(pnpm db:migrate --name init)",
+      "Bash(docker exec *)",
+      "Bash(pnpm db:seed)",
+      "Bash(pnpm -r typecheck)",
+      "Bash(git init *)",
+      "Bash(git add *)"
+    ]
+  }
+}
