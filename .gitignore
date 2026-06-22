@@ -36,3 +36,7 @@ coverage/
 # Vite
 apps/admin/dist/
 .vite/
+
+# Claude
+.claude
+CLAUDE.md
